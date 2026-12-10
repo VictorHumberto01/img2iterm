@@ -10,6 +10,7 @@ img2iterm generates a terminal color scheme from an image. It extracts the domin
 - [Usage](#usage)
 - [Options](#options)
 - [Examples](#examples)
+- [Restoring Colors on Shell Startup](#restoring-colors-on-shell-startup)
 - [Importing into iTerm2](#importing-into-iterm2)
 - [How It Works](#how-it-works)
 - [Terminal Compatibility](#terminal-compatibility)
@@ -81,16 +82,16 @@ img2iterm
 When run without arguments, the program prints its usage message:
 
 ```
-Usage: img2iterm -i <image_path> [-o <output_name>]
+Usage: img2iterm -i <image_path> [-o <output_name>] [-s <0-180>]
 ```
 
 ## Usage
 
 ```sh
-img2iterm -i <image_path> [-o <output_name>] [-a=false]
+img2iterm -i <image_path> [-o <output_name>] [-s <0-180>] [-a=false]
 ```
 
-By default, img2iterm applies the generated palette to the current terminal. Colors applied this way last only for the current session and are discarded when the window or tab is closed. To keep a scheme permanently, export it as `.itermcolors` and import it into iTerm2.
+By default, img2iterm applies the generated palette to the current terminal. Colors applied this way last only for the current session and are discarded when the window or tab is closed. To keep a scheme permanently, either [restore it from your shell startup file](#restoring-colors-on-shell-startup) or export it as `.itermcolors` and import it into iTerm2.
 
 ## Options
 
@@ -98,6 +99,7 @@ By default, img2iterm applies the generated palette to the current terminal. Col
 |------|--------|---------|-------------|
 | `-i` | string | (none)  | Path to the input image. Required. |
 | `-o` | string | (none)  | Output file name, without extension. The `.itermcolors` extension is appended automatically. |
+| `-s` | number | `45`    | Maximum number of degrees each ANSI color may be shifted toward its standard hue, from `0` to `180`. See [Fidelity vs. distinct colors](#fidelity-vs-distinct-colors). |
 | `-a` | bool   | `true`  | Apply the colors to the current terminal. Use `-a=false` to disable. |
 
 Behavior for each combination of flags:
@@ -113,6 +115,18 @@ When `-a=false` is used without `-o`, the output file name is derived from the i
 
 Note: because `-a` is a boolean flag parsed by Go's `flag` package, the form `-a false` (with a space) does not disable it. Always use `-a=false`.
 
+### Fidelity vs. distinct colors
+
+A terminal palette needs six distinct hues (red, green, yellow, blue, magenta, and cyan), but many images contain only one or two. The `-s` flag controls how much img2iterm may change the image's colors to fill that gap:
+
+| Value | Result |
+|-------|--------|
+| `0` | Uses only hues found in the image. Closest to the wallpaper, but on images with few hues several ANSI colors may be identical (for example, red, yellow, and magenta all becoming the same orange). |
+| `45` (default) | Each color is pulled up to 45 degrees toward its standard hue. Colors stay distinct on most images while keeping some of the image's tint. |
+| `180` | Every color is moved to its standard hue. Most distinct, but only the background, foreground, and lightness follow the image. |
+
+Background and foreground colors always come from the image and are not affected by `-s`. If the palette looks too generic, lower the value; if colors that should differ look the same (for example, in `git diff` output), raise it.
+
 ## Examples
 
 Apply the colors of a wallpaper to the current terminal:
@@ -127,6 +141,12 @@ Apply the colors and also save the scheme as `ocean.itermcolors`:
 img2iterm -i ~/Pictures/beach.jpg -o ocean
 ```
 
+Keep the colors closer to the image, at the cost of less distinct ANSI colors:
+
+```sh
+img2iterm -i ~/Pictures/wallpaper.png -s 15
+```
+
 Only generate the file, without changing the terminal:
 
 ```sh
@@ -138,6 +158,61 @@ The file is saved to the current working directory. To save it elsewhere, includ
 
 ```sh
 img2iterm -i photo.jpg -o ~/themes/photo -a=false
+```
+
+## Restoring Colors on Shell Startup
+
+Colors applied with img2iterm last only for the current session. To have them restored every time you open a terminal, save the escape sequences to a file once and replay that file from your shell startup file. This works in any [compatible terminal](#terminal-compatibility), not just iTerm2.
+
+Replaying a saved file is preferable to running img2iterm on every startup: it is instant, whereas analyzing a large image can take several seconds, and it always restores the same palette, since color extraction can produce slightly different results on each run.
+
+### 1. Save the palette
+
+When run without `-o`, img2iterm writes only the color escape sequences to standard output, so they can be redirected to a file:
+
+```sh
+mkdir -p ~/.config/img2iterm
+img2iterm -i ~/Pictures/wallpaper.png > ~/.config/img2iterm/colors
+```
+
+Do not pass `-o` or `-a=false` here: `-o` adds a `Saved to ...` line to the output, and `-a=false` produces no escape sequences at all.
+
+### 2. Replay it on startup
+
+For zsh, add the following to the end of `~/.zshrc`:
+
+```zsh
+# Restore img2iterm terminal colors
+if [[ -o interactive && -r ~/.config/img2iterm/colors ]]; then
+  cat ~/.config/img2iterm/colors
+fi
+```
+
+For bash, add the following to the end of `~/.bashrc`:
+
+```bash
+# Restore img2iterm terminal colors
+if [[ $- == *i* && -r ~/.config/img2iterm/colors ]]; then
+  cat ~/.config/img2iterm/colors
+fi
+```
+
+The interactive-shell check prevents the escape sequences from being written into non-interactive contexts such as `scp`, `rsync`, or scripts. On macOS, Terminal.app and iTerm2 start bash as a login shell, which reads `~/.bash_profile` instead of `~/.bashrc`. If your `~/.bash_profile` does not already load `~/.bashrc`, add this line to it:
+
+```bash
+[[ -r ~/.bashrc ]] && source ~/.bashrc
+```
+
+Open a new terminal window or run `source ~/.zshrc` (or `source ~/.bashrc`) to apply the change.
+
+### Changing or removing the palette
+
+To switch to a different image, run step 1 again with the new image. The next terminal you open will use the new palette.
+
+To stop restoring colors, delete the saved file or remove the block from your startup file:
+
+```sh
+rm ~/.config/img2iterm/colors
 ```
 
 ## Importing into iTerm2
@@ -157,16 +232,16 @@ open theme.itermcolors
 ## How It Works
 
 1. **Load and resize.** The image is decoded and downscaled to 100x100 pixels (Lanczos3 filter), which speeds up analysis without meaningful loss of color information.
-2. **Color extraction.** k-means clustering identifies the dominant colors in the image.
+2. **Color extraction.** k-means clustering identifies the 8 dominant colors in the image. All pixels are considered, including very dark and very light ones, so dark wallpapers are represented correctly.
 3. **Sort by lightness.** The extracted colors are sorted from darkest to lightest (HSL color space).
 4. **Background and foreground.** The darkest color becomes the background, with lightness capped at 10%. The lightest color becomes the foreground, with lightness of at least 90%.
 5. **Neutral tones.** Black (0) uses the background color; white (7) is derived from the foreground with lightness capped at 70%; bright black (8) is derived from the background with lightness of at least 30%; bright white (15) uses the foreground color.
-6. **Chromatic colors.** For each ANSI hue (red 0, yellow 60, green 120, cyan 180, blue 240, magenta 300 degrees), the tool picks the extracted color whose hue is closest to the target, favoring more saturated colors. It then adjusts it:
+6. **Chromatic colors.** For each ANSI hue (red 0, yellow 60, green 120, cyan 180, blue 240, magenta 300 degrees), the tool picks the extracted color whose hue is closest to the target, favoring more saturated colors. Its hue is then moved toward the target by up to `-s` degrees (45 by default), so ANSI colors stay distinct even when the image contains only a few hues. Finally, it adjusts:
    - Normal variant (1 to 6): lightness between 50% and 70%, saturation of at least 50%.
    - Bright variant (9 to 14): lightness between 70% and 90%, saturation of at least 60%.
 7. **Output.** The palette is applied to the terminal via escape sequences and/or written as a property list in `.itermcolors` format. In the exported file, the cursor uses the foreground color, and the selection swaps background and foreground.
 
-Because both normal and bright colors are derived from actual colors in the image, the result preserves the visual identity of the source while keeping enough contrast for readability.
+Because the background, foreground, and the tint of every color are derived from actual colors in the image, the result preserves the visual identity of the source while keeping each ANSI color recognizable and readable.
 
 ## Terminal Compatibility
 
@@ -198,7 +273,7 @@ The terminal most likely does not support the OSC sequences used, or the command
 With the default options, no file is written. Pass `-o <name>` or use `-a=false`.
 
 **Restoring the original terminal colors**
-Applied colors only last for the current session. Open a new tab or window, or run `reset` (results vary by terminal).
+Applied colors only last for the current session. Open a new tab or window, or run `reset` (results vary by terminal). If the colors come back in every new terminal, they are being restored from your shell startup file; see [Changing or removing the palette](#changing-or-removing-the-palette).
 
 ## License
 

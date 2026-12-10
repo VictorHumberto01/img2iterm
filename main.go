@@ -64,16 +64,31 @@ func getClosestColor(targetHue float64, colors []colorful.Color) colorful.Color 
 	return bestColor
 }
 
+// Moves the hue up to maxShift degrees toward the target so ANSI colors stay
+// distinct on images with few hues
+func shiftHue(c colorful.Color, targetHue, maxShift float64) colorful.Color {
+	h, s, l := c.Hsl()
+	diff := math.Mod(h-targetHue+540, 360) - 180
+	step := math.Min(math.Abs(diff), maxShift)
+	return colorful.Hsl(math.Mod(h-math.Copysign(step, diff)+360, 360), s, l)
+}
+
 func main() {
 	var (
 		imgPath    = flag.String("i", "", "Input image path")
 		outputName = flag.String("o", "", "Output name (for .itermcolors)")
 		apply      = flag.Bool("a", true, "Apply colors to current terminal")
+		maxShift   = flag.Float64("s", 45, "Max degrees to shift each color toward its standard hue (0 = faithful to the image, 180 = standard hues)")
 	)
 	flag.Parse()
 
 	if *imgPath == "" {
-		fmt.Println("Usage: img2iterm -i <image_path> [-o <output_name>]")
+		fmt.Println("Usage: img2iterm -i <image_path> [-o <output_name>] [-s <0-180>]")
+		os.Exit(1)
+	}
+
+	if *maxShift < 0 || *maxShift > 180 {
+		fmt.Println("Error: -s must be between 0 and 180")
 		os.Exit(1)
 	}
 
@@ -93,8 +108,9 @@ func main() {
 	// Resize for speed
 	img = resize.Resize(100, 100, img, resize.Lanczos3)
 
-	// Extract dominant colors
-	res, err := prominentcolor.Kmeans(img)
+	// Extract dominant colors. The default masks drop dark and light pixels,
+	// which discards most of the image for dark wallpapers, so disable them
+	res, err := prominentcolor.KmeansWithAll(8, img, prominentcolor.ArgumentNoCropping, 100, nil)
 	if err != nil {
 		fmt.Printf("Error extracting colors: %v\n", err)
 		os.Exit(1)
@@ -149,7 +165,7 @@ func main() {
 	}
 
 	for i, hue := range targets {
-		base := getClosestColor(hue, extracted)
+		base := shiftHue(getClosestColor(hue, extracted), hue, *maxShift)
 		// Normal
 		ansi[i] = adjustColor(base, &l050, &l070, &s050, nil)
 		// Bright
