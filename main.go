@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/EdlinOrg/prominentcolor"
 	_ "github.com/gen2brain/heic"
@@ -82,31 +83,43 @@ func main() {
 	)
 	flag.Parse()
 
-	if *imgPath == "" {
-		fmt.Println("Usage: img2iterm -i <image_path> [-o <output_name>] [-s <0-180>]")
-		os.Exit(1)
-	}
-
 	if *maxShift < 0 || *maxShift > 180 {
 		fmt.Println("Error: -s must be between 0 and 180")
 		os.Exit(1)
 	}
 
-	file, err := os.Open(*imgPath)
-	if err != nil {
-		fmt.Printf("Error opening image: %v\n", err)
-		os.Exit(1)
-	}
-	defer file.Close()
+	// Without -i, use the current wallpaper and remember the result so new
+	// shells can restore it
+	fromWallpaper := *imgPath == ""
+	var cacheKey string
+	if fromWallpaper {
+		path, err := currentWallpaper()
+		if err != nil {
+			fmt.Printf("Error detecting wallpaper: %v\n", err)
+			fmt.Println("Usage: img2iterm [-i <image_path>] [-o <output_name>] [-s <0-180>]")
+			os.Exit(1)
+		}
+		*imgPath = path
 
-	img, _, err := image.Decode(file)
-	if err != nil {
-		fmt.Printf("Error decoding image: %v\n", err)
-		os.Exit(1)
+		// Reuse the saved palette if neither the wallpaper nor the flags changed
+		cacheKey = paletteCacheKey(path, *maxShift)
+		if sequences, ok := cachedSequences(cacheKey); ok && *apply && *outputName == "" {
+			fmt.Print(sequences)
+			if err := saveSequences(sequences, cacheKey); err != nil {
+				fmt.Printf("Error saving colors: %v\n", err)
+			}
+			return
+		}
 	}
 
-	// Resize for speed
-	img = resize.Resize(100, 100, img, resize.Lanczos3)
+	img, err := loadThumbnail(*imgPath, 100)
+	if err != nil {
+		img, err = decodeImage(*imgPath)
+		if err != nil {
+			fmt.Printf("Error loading image: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	// Extract dominant colors. The default masks drop dark and light pixels,
 	// which discards most of the image for dark wallpapers, so disable them
@@ -173,7 +186,14 @@ func main() {
 	}
 
 	if *apply {
-		applyColors(bg, fg, ansi)
+		sequences := colorSequences(bg, fg, ansi)
+		fmt.Print(sequences)
+
+		if fromWallpaper {
+			if err := saveSequences(sequences, cacheKey); err != nil {
+				fmt.Printf("Error saving colors: %v\n", err)
+			}
+		}
 	}
 
 	if *outputName != "" || !*apply {
@@ -230,16 +250,36 @@ func saveItermColors(path string, bg, fg colorful.Color, ansi map[int]colorful.C
 	return nil
 }
 
-func applyColors(bg, fg colorful.Color, ansi map[int]colorful.Color) {
+func colorSequences(bg, fg colorful.Color, ansi map[int]colorful.Color) string {
+	var sb strings.Builder
+
 	// Standard ANSI escape sequences to set terminal colors
 	// \033]4;{index};{color}\a
 	for i := 0; i < 16; i++ {
 		c := ansi[i]
-		fmt.Printf("\033]4;%d;%s\033\\", i, c.Hex())
+		fmt.Fprintf(&sb, "\033]4;%d;%s\033\\", i, c.Hex())
 	}
 
 	// Background, Foreground, Cursor
-	fmt.Printf("\033]10;%s\033\\", fg.Hex())
-	fmt.Printf("\033]11;%s\033\\", bg.Hex())
-	fmt.Printf("\033]12;%s\033\\", fg.Hex())
+	fmt.Fprintf(&sb, "\033]10;%s\033\\", fg.Hex())
+	fmt.Fprintf(&sb, "\033]11;%s\033\\", bg.Hex())
+	fmt.Fprintf(&sb, "\033]12;%s\033\\", fg.Hex())
+	return sb.String()
+}
+
+// Fallback for platforms and formats ImageIO cannot handle
+func decodeImage(path string) (image.Image, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	img, _, err := image.Decode(file)
+	if err != nil {
+		return nil, err
+	}
+
+	// Resize for speed
+	return resize.Resize(100, 100, img, resize.Lanczos3), nil
 }

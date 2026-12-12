@@ -24,6 +24,7 @@ img2iterm generates a terminal color scheme from an image. It extracts the domin
 - Generates all 16 ANSI colors (normal and bright), plus background, foreground, cursor, and selection colors.
 - Applies the palette instantly to the current terminal session using standard escape sequences.
 - Exports to the `.itermcolors` format (iTerm2 property list).
+- Detects the current macOS wallpaper automatically when no image is given.
 - Single binary with no runtime system dependencies.
 
 ## Requirements
@@ -76,20 +77,18 @@ sudo rm /usr/local/bin/img2iterm      # if moved to /usr/local/bin
 ### Verifying the installation
 
 ```sh
-img2iterm
+img2iterm -h
 ```
 
-When run without arguments, the program prints its usage message:
-
-```
-Usage: img2iterm -i <image_path> [-o <output_name>] [-s <0-180>]
-```
+This prints the available flags and their defaults.
 
 ## Usage
 
 ```sh
-img2iterm -i <image_path> [-o <output_name>] [-s <0-180>] [-a=false]
+img2iterm [-i <image_path>] [-o <output_name>] [-s <0-180>] [-a=false]
 ```
+
+On macOS, running `img2iterm` with no arguments generates the palette from the current wallpaper. See [Using the current wallpaper](#using-the-current-wallpaper-macos).
 
 By default, img2iterm applies the generated palette to the current terminal. Colors applied this way last only for the current session and are discarded when the window or tab is closed. To keep a scheme permanently, either [restore it from your shell startup file](#restoring-colors-on-shell-startup) or export it as `.itermcolors` and import it into iTerm2.
 
@@ -97,7 +96,7 @@ By default, img2iterm applies the generated palette to the current terminal. Col
 
 | Flag | Type   | Default | Description |
 |------|--------|---------|-------------|
-| `-i` | string | (none)  | Path to the input image. Required. |
+| `-i` | string | (none)  | Path to the input image. If omitted, the current wallpaper is used (macOS only). |
 | `-o` | string | (none)  | Output file name, without extension. The `.itermcolors` extension is appended automatically. |
 | `-s` | number | `45`    | Maximum number of degrees each ANSI color may be shifted toward its standard hue, from `0` to `180`. See [Fidelity vs. distinct colors](#fidelity-vs-distinct-colors). |
 | `-a` | bool   | `true`  | Apply the colors to the current terminal. Use `-a=false` to disable. |
@@ -106,6 +105,7 @@ Behavior for each combination of flags:
 
 | Command | Applies to terminal | Writes `.itermcolors` |
 |---------|---------------------|-----------------------|
+| `img2iterm` | Yes, and saves the palette for [shell startup](#restoring-colors-on-shell-startup) | No |
 | `img2iterm -i photo.jpg` | Yes | No |
 | `img2iterm -i photo.jpg -o theme` | Yes | Yes (`theme.itermcolors`) |
 | `img2iterm -i photo.jpg -a=false` | No | Yes (`photo.itermcolors`) |
@@ -126,6 +126,31 @@ A terminal palette needs six distinct hues (red, green, yellow, blue, magenta, a
 | `180` | Every color is moved to its standard hue. Most distinct, but only the background, foreground, and lightness follow the image. |
 
 Background and foreground colors always come from the image and are not affected by `-s`. If the palette looks too generic, lower the value; if colors that should differ look the same (for example, in `git diff` output), raise it.
+
+### Using the current wallpaper (macOS)
+
+When `-i` is omitted, img2iterm asks macOS for the desktop picture of the main display and uses it as the input image:
+
+```sh
+img2iterm
+```
+
+In this mode, besides applying the colors, img2iterm also writes them to `~/.config/img2iterm/colors`, the file read by the [shell startup snippet](#2-replay-it-on-startup). After changing your wallpaper, run `img2iterm` once and every new terminal will use the matching palette.
+
+The result is cached in `~/.config/img2iterm/cache`. If neither the wallpaper file nor the flags changed since the last run, img2iterm reapplies the saved palette without analyzing the image again, which takes about 20 ms. This makes it cheap enough to call directly from your shell startup file, so the palette follows wallpaper changes automatically:
+
+```zsh
+# ~/.zshrc: apply colors from the current wallpaper
+[[ -o interactive ]] && img2iterm
+```
+
+All other flags work as usual. For example, `img2iterm -s 15` keeps the colors closer to the wallpaper, and `img2iterm -a=false` only writes an `.itermcolors` file named after the wallpaper.
+
+The wallpaper is detected through the `NSWorkspace` API, so no Automation or other permission is required. Notes:
+
+- With multiple displays, the wallpaper of the main display (the one with the menu bar) is used.
+- The wallpaper must be an image file in a supported format (JPEG, PNG, or HEIC). Dynamic wallpapers that ship with macOS are HEIC files and work; Aerial wallpapers and solid colors may not.
+- If the wallpaper is stored in iCloud Drive and has been offloaded from the Mac, macOS must download it before it can be read.
 
 ## Examples
 
@@ -164,11 +189,19 @@ img2iterm -i photo.jpg -o ~/themes/photo -a=false
 
 Colors applied with img2iterm last only for the current session. To have them restored every time you open a terminal, save the escape sequences to a file once and replay that file from your shell startup file. This works in any [compatible terminal](#terminal-compatibility), not just iTerm2.
 
-Replaying a saved file is preferable to running img2iterm on every startup: it is instant, whereas analyzing a large image can take several seconds, and it always restores the same palette, since color extraction can produce slightly different results on each run.
+Replaying a saved file is preferable to running `img2iterm -i <image>` on every startup: it is instant, and it always restores the same palette, since color extraction can produce slightly different results on each run. On macOS, running `img2iterm` without `-i` is also fine, because it reuses a cached palette until the wallpaper changes (see [Using the current wallpaper](#using-the-current-wallpaper-macos)).
 
 ### 1. Save the palette
 
-When run without `-o`, img2iterm writes only the color escape sequences to standard output, so they can be redirected to a file:
+On macOS, to use the current wallpaper, simply run:
+
+```sh
+img2iterm
+```
+
+This applies the colors and saves them to `~/.config/img2iterm/colors` automatically.
+
+To use any other image, redirect the output instead. When run without `-o`, img2iterm writes only the color escape sequences to standard output, so they can be redirected to a file:
 
 ```sh
 mkdir -p ~/.config/img2iterm
@@ -207,7 +240,7 @@ Open a new terminal window or run `source ~/.zshrc` (or `source ~/.bashrc`) to a
 
 ### Changing or removing the palette
 
-To switch to a different image, run step 1 again with the new image. The next terminal you open will use the new palette.
+To switch to a different image, run step 1 again with the new image; after changing your macOS wallpaper, just run `img2iterm`. The next terminal you open will use the new palette.
 
 To stop restoring colors, delete the saved file or remove the block from your startup file:
 
@@ -231,7 +264,7 @@ open theme.itermcolors
 
 ## How It Works
 
-1. **Load and resize.** The image is decoded and downscaled to 100x100 pixels (Lanczos3 filter), which speeds up analysis without meaningful loss of color information.
+1. **Load and resize.** The image is downscaled to about 100 pixels, which speeds up analysis without meaningful loss of color information. On macOS, the native ImageIO framework decodes it directly at that size, converting it to sRGB; elsewhere, or if ImageIO fails, it is decoded at full size with Go's decoders and resized with a Lanczos3 filter.
 2. **Color extraction.** k-means clustering identifies the 8 dominant colors in the image. All pixels are considered, including very dark and very light ones, so dark wallpapers are represented correctly.
 3. **Sort by lightness.** The extracted colors are sorted from darkest to lightest (HSL color space).
 4. **Background and foreground.** The darkest color becomes the background, with lightness capped at 10%. The lightest color becomes the foreground, with lightness of at least 90%.
