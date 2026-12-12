@@ -85,7 +85,7 @@ This prints the available flags and their defaults.
 ## Usage
 
 ```sh
-img2iterm [-i <image_path>] [-o <output_name>] [-s <0-180>] [-a=false]
+img2iterm [-i <image_path>] [-o <output_name>] [-d <0-180>] [-a=false]
 ```
 
 On macOS, running `img2iterm` with no arguments generates the palette from the current wallpaper. See [Using the current wallpaper](#using-the-current-wallpaper-macos).
@@ -98,7 +98,7 @@ By default, img2iterm applies the generated palette to the current terminal. Col
 |------|--------|---------|-------------|
 | `-i` | string | (none)  | Path to the input image. If omitted, the current wallpaper is used (macOS only). |
 | `-o` | string | (none)  | Output file name, without extension. The `.itermcolors` extension is appended automatically. |
-| `-s` | number | `45`    | Maximum number of degrees each ANSI color may be shifted toward its standard hue, from `0` to `180`. See [Fidelity vs. distinct colors](#fidelity-vs-distinct-colors). |
+| `-d` | number | `90`    | Maximum number of degrees each ANSI color may deviate from its standard hue toward the image's hues, from `0` to `180`. See [Fidelity vs. distinct colors](#fidelity-vs-distinct-colors). |
 | `-a` | bool   | `true`  | Apply the colors to the current terminal. Use `-a=false` to disable. |
 
 Behavior for each combination of flags:
@@ -117,15 +117,16 @@ Note: because `-a` is a boolean flag parsed by Go's `flag` package, the form `-a
 
 ### Fidelity vs. distinct colors
 
-A terminal palette needs six distinct hues (red, green, yellow, blue, magenta, and cyan), but many images contain only one or two. The `-s` flag controls how much img2iterm may change the image's colors to fill that gap:
+A terminal palette needs six distinguishable colors (red, green, yellow, blue, magenta, and cyan), but many images contain only one or two hues. Each ANSI color moves toward the closest hue in the image, and the `-d` flag limits how far it may move from its standard hue:
 
 | Value | Result |
 |-------|--------|
-| `0` | Uses only hues found in the image. Closest to the wallpaper, but on images with few hues several ANSI colors may be identical (for example, red, yellow, and magenta all becoming the same orange). |
-| `45` (default) | Each color is pulled up to 45 degrees toward its standard hue. Colors stay distinct on most images while keeping some of the image's tint. |
-| `180` | Every color is moved to its standard hue. Most distinct, but only the background, foreground, and lightness follow the image. |
+| `0` | Every color uses its standard hue. Only the background, foreground, and saturation follow the image. |
+| `30` | Colors keep their usual identity (red looks red) and pick up a tint from the image. |
+| `90` (default) | Colors follow the image: on a purple and orange wallpaper, the palette becomes pinks, oranges, and purples. "Red" may turn pink or orange, and "green" may turn teal. |
+| `180` | No limit; colors follow the image as closely as distinguishability allows. |
 
-Background and foreground colors always come from the image and are not affected by `-s`. If the palette looks too generic, lower the value; if colors that should differ look the same (for example, in `git diff` output), raise it.
+Regardless of `-d`, the six colors always stay distinguishable: they keep their usual order around the color wheel and at least a minimum perceptual distance from each other. When two neighboring colors end up with similar hues, one is made slightly lighter than the other. Muted palettes get more hue spacing, since muted colors are harder to tell apart.
 
 ### Using the current wallpaper (macOS)
 
@@ -144,7 +145,7 @@ The result is cached in `~/.config/img2iterm/cache`. If neither the wallpaper fi
 [[ -o interactive ]] && img2iterm
 ```
 
-All other flags work as usual. For example, `img2iterm -s 15` keeps the colors closer to the wallpaper, and `img2iterm -a=false` only writes an `.itermcolors` file named after the wallpaper.
+All other flags work as usual. For example, `img2iterm -d 30` keeps the usual color identities, and `img2iterm -a=false` only writes an `.itermcolors` file named after the wallpaper.
 
 The wallpaper is detected through the `NSWorkspace` API, so no Automation or other permission is required. Notes:
 
@@ -166,10 +167,10 @@ Apply the colors and also save the scheme as `ocean.itermcolors`:
 img2iterm -i ~/Pictures/beach.jpg -o ocean
 ```
 
-Keep the colors closer to the image, at the cost of less distinct ANSI colors:
+Keep the usual color identities (red stays red), with only a tint from the image:
 
 ```sh
-img2iterm -i ~/Pictures/wallpaper.png -s 15
+img2iterm -i ~/Pictures/wallpaper.png -d 30
 ```
 
 Only generate the file, without changing the terminal:
@@ -265,14 +266,15 @@ open theme.itermcolors
 ## How It Works
 
 1. **Load and resize.** The image is downscaled to about 100 pixels, which speeds up analysis without meaningful loss of color information. On macOS, the native ImageIO framework decodes it directly at that size, converting it to sRGB; elsewhere, or if ImageIO fails, it is decoded at full size with Go's decoders and resized with a Lanczos3 filter.
-2. **Color extraction.** k-means clustering identifies the 8 dominant colors in the image. All pixels are considered, including very dark and very light ones, so dark wallpapers are represented correctly.
-3. **Sort by lightness.** The extracted colors are sorted from darkest to lightest (HSL color space).
-4. **Background and foreground.** The darkest color becomes the background, with lightness capped at 10%. The lightest color becomes the foreground, with lightness of at least 90%.
-5. **Neutral tones.** Black (0) uses the background color; white (7) is derived from the foreground with lightness capped at 70%; bright black (8) is derived from the background with lightness of at least 30%; bright white (15) uses the foreground color.
-6. **Chromatic colors.** For each ANSI hue (red 0, yellow 60, green 120, cyan 180, blue 240, magenta 300 degrees), the tool picks the extracted color whose hue is closest to the target, favoring more saturated colors. Its hue is then moved toward the target by up to `-s` degrees (45 by default), so ANSI colors stay distinct even when the image contains only a few hues. Finally, it adjusts:
-   - Normal variant (1 to 6): lightness between 50% and 70%, saturation of at least 50%.
-   - Bright variant (9 to 14): lightness between 70% and 90%, saturation of at least 60%.
-7. **Output.** The palette is applied to the terminal via escape sequences and/or written as a property list in `.itermcolors` format. In the exported file, the cursor uses the foreground color, and the selection swaps background and foreground.
+2. **Color extraction.** k-means clustering identifies the 12 dominant colors in the image and how much of it each one covers. All pixels are considered, including very dark and very light ones, so dark wallpapers are represented correctly.
+3. **Perceptual color space.** All further work happens in OKLCH, where equal lightness looks equally bright for every hue. This is what keeps blue as readable as yellow on the same background.
+4. **Background and foreground.** The background is the darkest color that covers at least 3% of the image, set to a perceptual lightness between 13% and 20% with only a faint tint. The foreground is the lightest color, nearly white with a faint tint.
+5. **Neutral tones.** Black (0) is slightly lighter than the background; white (7) and bright white (15) use the foreground tint; bright black (8), commonly used for comments, is made light enough to reach a 3:1 contrast ratio against the background.
+6. **Saturation.** img2iterm measures how vivid the image is, comparing each color's chroma with the most it could have at its lightness and hue, and giving more weight to vivid colors so small bright accents still count. This sets the saturation of the whole palette within a fixed range: muted images produce muted but readable palettes, vivid images produce vivid palettes that never turn neon.
+7. **Chromatic colors.** Each ANSI color starts at its standard hue (red, yellow, green, cyan, blue, magenta) and moves toward the closest hue found in the image, by at most `-d` degrees (90 by default).
+8. **Distinguishability.** The hues are then adjusted as little as possible so they keep their standard order around the color wheel with a minimum spacing, and neighboring colors alternate slightly in lightness when their hues are close. Together this guarantees a minimum perceptual (OKLab) distance between every pair. The spacing grows as saturation drops, because muted colors need more hue difference to tell apart.
+9. **Lightness and contrast.** Normal colors (1 to 6) share nearly the same perceptual lightness and bright colors (9 to 14) are lighter; both are guaranteed a contrast ratio of at least 4.5:1 against the background.
+10. **Output.** The palette is applied to the terminal via escape sequences and/or written as a property list in `.itermcolors` format. In the exported file, the cursor uses the foreground color, and the selection swaps background and foreground.
 
 Because the background, foreground, and the tint of every color are derived from actual colors in the image, the result preserves the visual identity of the source while keeping each ANSI color recognizable and readable.
 

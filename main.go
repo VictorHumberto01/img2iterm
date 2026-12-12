@@ -6,10 +6,8 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
-	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/EdlinOrg/prominentcolor"
@@ -26,65 +24,17 @@ func (c ANSIColor) Hex() string {
 	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 }
 
-func adjustColor(c colorful.Color, minL, maxL, minS, maxS *float64) colorful.Color {
-	h, s, l := c.Hsl()
-
-	if minL != nil && l < *minL {
-		l = *minL
-	}
-	if maxL != nil && l > *maxL {
-		l = *maxL
-	}
-	if minS != nil && s < *minS {
-		s = *minS
-	}
-	if maxS != nil && s > *maxS {
-		s = *maxS
-	}
-
-	return colorful.Hsl(h, s, l)
-}
-
-func getClosestColor(targetHue float64, colors []colorful.Color) colorful.Color {
-	bestColor := colors[0]
-	minDist := math.MaxFloat64
-
-	for _, c := range colors {
-		h, s, _ := c.Hsl()
-		// Hue distance (circular)
-		dist := math.Min(math.Abs(h-targetHue), 360-math.Abs(h-targetHue)) / 360.0
-
-		// Prioritize saturation slightly
-		weightedDist := dist * (2.0 - s)
-
-		if weightedDist < minDist {
-			minDist = weightedDist
-			bestColor = c
-		}
-	}
-	return bestColor
-}
-
-// Moves the hue up to maxShift degrees toward the target so ANSI colors stay
-// distinct on images with few hues
-func shiftHue(c colorful.Color, targetHue, maxShift float64) colorful.Color {
-	h, s, l := c.Hsl()
-	diff := math.Mod(h-targetHue+540, 360) - 180
-	step := math.Min(math.Abs(diff), maxShift)
-	return colorful.Hsl(math.Mod(h-math.Copysign(step, diff)+360, 360), s, l)
-}
-
 func main() {
 	var (
-		imgPath    = flag.String("i", "", "Input image path")
-		outputName = flag.String("o", "", "Output name (for .itermcolors)")
-		apply      = flag.Bool("a", true, "Apply colors to current terminal")
-		maxShift   = flag.Float64("s", 45, "Max degrees to shift each color toward its standard hue (0 = faithful to the image, 180 = standard hues)")
+		imgPath      = flag.String("i", "", "Input image path")
+		outputName   = flag.String("o", "", "Output name (for .itermcolors)")
+		apply        = flag.Bool("a", true, "Apply colors to current terminal")
+		maxDeviation = flag.Float64("d", 90, "Max degrees each color may deviate from its standard hue toward the image's hues (0 = standard hues)")
 	)
 	flag.Parse()
 
-	if *maxShift < 0 || *maxShift > 180 {
-		fmt.Println("Error: -s must be between 0 and 180")
+	if *maxDeviation < 0 || *maxDeviation > 180 {
+		fmt.Println("Error: -d must be between 0 and 180")
 		os.Exit(1)
 	}
 
@@ -96,13 +46,13 @@ func main() {
 		path, err := currentWallpaper()
 		if err != nil {
 			fmt.Printf("Error detecting wallpaper: %v\n", err)
-			fmt.Println("Usage: img2iterm [-i <image_path>] [-o <output_name>] [-s <0-180>]")
+			fmt.Println("Usage: img2iterm [-i <image_path>] [-o <output_name>] [-d <0-180>]")
 			os.Exit(1)
 		}
 		*imgPath = path
 
 		// Reuse the saved palette if neither the wallpaper nor the flags changed
-		cacheKey = paletteCacheKey(path, *maxShift)
+		cacheKey = paletteCacheKey(path, *maxDeviation)
 		if sequences, ok := cachedSequences(cacheKey); ok && *apply && *outputName == "" {
 			fmt.Print(sequences)
 			if err := saveSequences(sequences, cacheKey); err != nil {
@@ -123,67 +73,33 @@ func main() {
 
 	// Extract dominant colors. The default masks drop dark and light pixels,
 	// which discards most of the image for dark wallpapers, so disable them
-	res, err := prominentcolor.KmeansWithAll(8, img, prominentcolor.ArgumentNoCropping, 100, nil)
+	res, err := prominentcolor.KmeansWithAll(12, img, prominentcolor.ArgumentNoCropping, 100, nil)
 	if err != nil {
 		fmt.Printf("Error extracting colors: %v\n", err)
 		os.Exit(1)
 	}
 
-	var extracted []colorful.Color
+	var swatches []swatch
+	var total float64
+	for _, k := range res {
+		total += float64(k.Cnt)
+	}
 	for _, k := range res {
 		c := colorful.Color{
 			R: float64(k.Color.R) / 255.0,
 			G: float64(k.Color.G) / 255.0,
 			B: float64(k.Color.B) / 255.0,
 		}
-		extracted = append(extracted, c)
+		swatches = append(swatches, swatch{color: c, weight: float64(k.Cnt) / total})
 	}
 
-	if len(extracted) == 0 {
+	if len(swatches) == 0 {
 		fmt.Println("No colors extracted.")
 		os.Exit(1)
 	}
 
-	// Logic from Python script
-	sort.Slice(extracted, func(i, j int) bool {
-		_, _, li := extracted[i].Hsl()
-		_, _, lj := extracted[j].Hsl()
-		return li < lj
-	})
-
-	l010 := 0.10
-	l090 := 0.90
-	l030 := 0.30
-	l070 := 0.70
-	s050 := 0.50
-	s060 := 0.60
-	l050 := 0.50
-
-	bg := adjustColor(extracted[0], nil, &l010, nil, nil)
-	fg := adjustColor(extracted[len(extracted)-1], &l090, nil, nil, nil)
-
-	ansi := make(map[int]colorful.Color)
-	ansi[0] = bg                                             // Black
-	ansi[7] = adjustColor(fg, nil, &l070, nil, nil)          // White
-	ansi[8] = adjustColor(bg, &l030, nil, nil, nil)          // Bright Black
-	ansi[15] = fg                                            // Bright White
-
-	targets := map[int]float64{
-		1: 0.0,   // Red
-		2: 120.0, // Green
-		3: 60.0,  // Yellow
-		4: 240.0, // Blue
-		5: 300.0, // Magenta
-		6: 180.0, // Cyan
-	}
-
-	for i, hue := range targets {
-		base := shiftHue(getClosestColor(hue, extracted), hue, *maxShift)
-		// Normal
-		ansi[i] = adjustColor(base, &l050, &l070, &s050, nil)
-		// Bright
-		ansi[i+8] = adjustColor(base, &l070, &l090, &s060, nil)
-	}
+	p := buildPalette(swatches, *maxDeviation)
+	bg, fg, ansi := p.bg, p.fg, p.ansi
 
 	if *apply {
 		sequences := colorSequences(bg, fg, ansi)

@@ -8,7 +8,7 @@ import (
 )
 
 // Bump when the palette generation changes so stale caches are ignored
-const cacheVersion = 1
+const cacheVersion = 2
 
 func configDir() (string, error) {
 	home, err := os.UserHomeDir()
