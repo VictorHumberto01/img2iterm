@@ -1,14 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
-// Bump when the palette generation changes so stale caches are ignored
-const cacheVersion = 2
+// Bump when the palette generation or the profile format changes so stale
+// caches are ignored
+const cacheVersion = 3
 
 func configDir() (string, error) {
 	home, err := os.UserHomeDir()
@@ -18,41 +19,41 @@ func configDir() (string, error) {
 	return filepath.Join(home, ".config", "img2iterm"), nil
 }
 
-// Identifies the inputs that produced a palette: the image file and the flags
-func paletteCacheKey(path string, maxShift float64) string {
+// Identifies the inputs that produced a profile: the image file and -d
+func paletteCacheKey(path string, maxDeviation float64) string {
 	info, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("v%d %q %d %d %g", cacheVersion, path, info.ModTime().UnixNano(), info.Size(), maxShift)
+	return fmt.Sprintf("v%d %q %d %d %g", cacheVersion, path, info.ModTime().UnixNano(), info.Size(), maxDeviation)
 }
 
-// Returns the saved escape sequences if they were generated from the same inputs
-func cachedSequences(key string) (string, bool) {
+// Returns the saved profile if it was generated from the same inputs. Color
+// extraction varies slightly between runs, so reusing it also keeps the
+// colors stable
+func cachedProfile(key string) ([]byte, bool) {
 	if key == "" {
-		return "", false
+		return nil, false
 	}
-
 	dir, err := configDir()
 	if err != nil {
-		return "", false
+		return nil, false
 	}
-
 	data, err := os.ReadFile(filepath.Join(dir, "cache"))
 	if err != nil {
-		return "", false
+		return nil, false
 	}
-
-	cachedKey, sequences, ok := strings.Cut(string(data), "\n")
-	if !ok || cachedKey != key {
-		return "", false
+	cachedKey, profile, ok := bytes.Cut(data, []byte("\n"))
+	if !ok || string(cachedKey) != key {
+		return nil, false
 	}
-	return sequences, true
+	return profile, true
 }
 
-// Saves the escape sequences where shell startup files can replay them, and
-// remembers which inputs produced them
-func saveSequences(sequences, key string) error {
+func saveCache(key string, profile []byte) error {
+	if key == "" {
+		return nil
+	}
 	dir, err := configDir()
 	if err != nil {
 		return err
@@ -60,11 +61,5 @@ func saveSequences(sequences, key string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "colors"), []byte(sequences), 0o644); err != nil {
-		return err
-	}
-	if key == "" {
-		return nil
-	}
-	return os.WriteFile(filepath.Join(dir, "cache"), []byte(key+"\n"+sequences), 0o644)
+	return os.WriteFile(filepath.Join(dir, "cache"), append([]byte(key+"\n"), profile...), 0o644)
 }
